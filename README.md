@@ -60,16 +60,30 @@ local SOURCE = "muse-api"
 
 -- No api_key_env on purpose: the proxy injects the minted key itself,
 -- so smelt never needs MODEL_API_KEY in its environment.
+-- Every Muse model takes the same reasoning levels. "off" is left
+-- out on purpose: the Responses API rejects reasoning_effort "none".
+local function model(name)
+  return {
+    name = name,
+    supports_reasoning = true,
+    supported_reasoning_efforts =
+      { "minimal", "low", "medium", "high", "xhigh", "max" },
+    default_reasoning_effort = "medium",
+    context_window = 1007997,
+    max_tokens = 128000,
+  }
+end
+
 smelt.provider.register("muse-api", {
   type = "openai",
   api_base = PROXY_BASE,
   models = {
-    "muse-wonder-1.0",
-    "muse-wonder-full-1.0",
-    "muse-ember-1.1",
-    "muse-ember-1.0",
-    "muse-spark-1.3",
-    "muse-spark-1.2",
+    model("muse-wonder-1.0"),
+    model("muse-wonder-full-1.0"),
+    model("muse-ember-1.1"),
+    model("muse-ember-1.0"),
+    model("muse-spark-1.3"),
+    model("muse-spark-1.2"),
   },
 })
 
