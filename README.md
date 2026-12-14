@@ -152,26 +152,28 @@ end
 -- dollar cost), so show the subscription windows first and today's
 -- token totals from smelt's own usage table. Each line is its own
 -- notice: the toast only shows one line, /messages keeps them all.
+-- /usage stays empty on this provider (subscription keys report no
+-- dollar cost), so /muse-usage shows the subscription windows and
+-- today's token totals from smelt's own usage table in a dialog:
+-- toasts only ever show one line, a dialog shows them all at once.
 smelt.cmd.register("muse-usage", function()
   smelt.spawn(function()
+    local lines = { "## Muse subscription" }
     local mu = smelt.process.run("muse", { "usage" }, { timeout_ms = 30000 })
     local windows = 0
     if mu and mu.exit_code == 0 and mu.stdout then
       for line in mu.stdout:gmatch("[^\n]+") do
         if line:find("^Window:") then
           windows = windows + 1
-          smelt.notify.info("subscription window: "
-            .. line:gsub("^Window:%s*", ""), SOURCE)
+          lines[#lines + 1] = "- window: " .. line:gsub("^Window:%s*", "")
         elseif line:find("^Weekly:") then
           windows = windows + 1
-          smelt.notify.info("subscription weekly: "
-            .. line:gsub("^Weekly:%s*", ""), SOURCE)
+          lines[#lines + 1] = "- weekly: " .. line:gsub("^Weekly:%s*", "")
         end
       end
     end
     if windows == 0 then
-      smelt.notify.warn(
-        "subscription windows unavailable (muse usage failed)", SOURCE)
+      lines[#lines + 1] = "- windows unavailable (muse usage failed)"
     end
     local db = smelt.process.run("sqlite3", {
       USAGE_DB,
@@ -182,19 +184,31 @@ smelt.cmd.register("muse-usage", function()
         .. "where timestamp_ms >= (strftime('%s','now','localtime','start of day') * 1000) "
         .. "and model like 'muse-%'",
     }, { timeout_ms = 10000 })
+    local today = nil
     if db and db.exit_code == 0 and db.stdout then
       local calls, p, c, cache, r =
         db.stdout:match("(%d+)|(%d+)|(%d+)|(%d+)|(%d+)")
       if calls then
-        smelt.notify.info(string.format(
-          "today: %s calls, input %s, output %s, cache %s, "
-            .. "reasoning %s tokens",
+        today = string.format(
+          "## Today (muse models)\n- calls: %s\n- input: %s tokens\n"
+            .. "- output: %s tokens\n- cache read: %s tokens\n"
+            .. "- reasoning: %s tokens",
           fmt_num(calls), fmt_num(p), fmt_num(c), fmt_num(cache),
-          fmt_num(r)), SOURCE)
-        return
+          fmt_num(r))
       end
     end
-    smelt.notify.warn("no usage rows for today yet", SOURCE)
+    lines[#lines + 1] = today or "## Today\n- no usage rows yet"
+    local body = table.concat(lines, "\n")
+    local shown = pcall(function()
+      local win = smelt.dialog.text({ markdown = body })
+      smelt.dialog.new({
+        title = "muse usage",
+        panels = { { win, height = "fit" } },
+      })
+    end)
+    if not shown then
+      smelt.notify.info(body, SOURCE)
+    end
   end)
 end, { desc = "muse-api: subscription windows and today's token usage" })
 
