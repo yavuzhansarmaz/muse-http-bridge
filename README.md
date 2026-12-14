@@ -1,0 +1,250 @@
+# muse-http-bridge
+
+Use your Muse subscription inside **smelt** and **fx** over native
+HTTP. No `muse serve` process, no second agent loop: each client keeps
+its own tool loop and talks to the Meta Responses API through one small
+Rust binary.
+
+## How it works
+
+1. `muse-http-bridge login` does a one-time device sign-in and stores
+   an identity token (`~/.config/muse-api/identity.json`, 0600).
+2. The binary mints ~24h Model API keys from that login
+   (`~/.config/model-api-key`, 0600) and refreshes them on its own.
+3. `muse-http-bridge proxy` listens on `127.0.0.1:48174`. Subscription
+   keys only work on the Responses API, and only when tool names do not
+   collide with Muse builtin names — so the proxy renames tool
+   names on the way out (`bash` → `execute_command`, …), restores them
+   on the way back, drops reasoning items, and injects the minted key.
+   Clients need no API key in their environment.
+
+## Install
+
+```sh
+cargo build --release
+install -m755 target/release/muse-http-bridge ~/.local/bin/
+
+muse-http-bridge login    # browser approval, once
+muse-http-bridge doctor   # identity / key / proxy summary, no secrets
+```
+
+Run the proxy, for example as a systemd user service:
+
+```ini
+[Service]
+ExecStart=%h/.local/bin/muse-http-bridge proxy
+Restart=on-failure
+```
+
+## Smelt
+
+Create `~/.config/smelt/lua/muse-api.lua` with this content:
+
+```lua
+-- muse-api: use a Muse subscription in smelt over native HTTP.
+--
+-- The subscription key only works on the Responses API, and only when
+-- tool names do not collide with Muse builtin names. A small local
+-- alias proxy (127.0.0.1:48174) renames the tools and injects a freshly
+-- minted key, so smelt keeps its own native tool loop.
+--
+-- The proxy and the mint helper are the Rust binary
+-- ~/.local/bin/muse-http-bridge (subcommands: proxy, mint, login,
+local HOME = smelt.os.getenv("HOME") or ""
+local PROXY_BASE = "http://127.0.0.1:48174/v1"
+local HEALTH_URL = "http://127.0.0.1:48174/healthz"
+local MINT_CMD = HOME .. "/.local/bin/muse-http-bridge"
+local IDENTITY_FILE = HOME .. "/.config/muse-api/identity.json"
+local KEY_META_FILE = HOME .. "/.config/muse-api/key-meta.json"
+local SOURCE = "muse-api"
+
+-- No api_key_env on purpose: the proxy injects the minted key itself,
+-- so smelt never needs MODEL_API_KEY in its environment.
+smelt.provider.register("muse-api", {
+  type = "openai",
+  api_base = PROXY_BASE,
+  models = {
+    "muse-wonder-1.0",
+    "muse-wonder-full-1.0",
+    "muse-ember-1.1",
+    "muse-ember-1.0",
+    "muse-spark-1.3",
+    "muse-spark-1.2",
+  },
+})
+
+local function file_exists(path)
+  return smelt.fs.stat(path) ~= nil
+end
+
+local function proxy_ok()
+  local resp = smelt.http.get(HEALTH_URL, { timeout_ms = 2000 })
+  return resp ~= nil and resp.status == 200
+end
+
+-- Human-readable key expiry from key-meta.json; never reads the key itself.
+local function key_expiry()
+  local text = smelt.fs.read(KEY_META_FILE)
+  if not text then return nil end
+  local meta = smelt.json.decode(text)
+  if type(meta) ~= "table" or type(meta.expires_at) ~= "number" then
+    return nil
+  end
+  return os.date("%Y-%m-%d %H:%M", meta.expires_at)
+end
+
+local function doctor_lines()
+  local lines = {}
+  if file_exists(IDENTITY_FILE) then
+    lines[#lines + 1] = "identity: present"
+  else
+    lines[#lines + 1] = "identity: MISSING - run first: muse-http-bridge login"
+  end
+  local expiry = key_expiry()
+  if expiry then
+    lines[#lines + 1] = "key: valid until " .. expiry
+  else
+    lines[#lines + 1] = "key: no metadata - mint one with /muse-mint"
+  end
+  if file_exists(MINT_CMD) then
+    lines[#lines + 1] = "mint tool: present"
+  else
+    lines[#lines + 1] = "mint tool: MISSING (" .. MINT_CMD .. ")"
+  end
+  lines[#lines + 1] = "client key: not needed (the proxy injects it)"
+  if proxy_ok() then
+    lines[#lines + 1] = "proxy: running (127.0.0.1:48174)"
+  else
+    lines[#lines + 1] =
+      "proxy: NO RESPONSE - systemctl --user start fx-muse-proxy"
+  end
+  return lines
+end
+
+smelt.cmd.register("muse-doctor", function()
+  smelt.spawn(function()
+    smelt.notify.info(table.concat(doctor_lines(), "\n"), SOURCE)
+  end)
+end, { desc = "muse-api: identity, key and proxy status (prints no secrets)" })
+
+smelt.cmd.register("muse-mint", function()
+  smelt.spawn(function()
+    local result, err = smelt.process.run(MINT_CMD, { "mint" }, { timeout_ms = 60000 })
+    if not result then
+      smelt.notify.error("muse-mint failed: " .. tostring(err), SOURCE)
+      return
+    end
+    -- The minted key is on stdout; never print it.
+    if result.exit_code ~= 0 then
+      local detail = (result.stderr or ""):gsub("%s+$", "")
+      smelt.notify.error("muse-mint failed: " .. detail, SOURCE)
+      return
+    end
+    local expiry = key_expiry()
+    if expiry then
+      smelt.notify.info("minted a new key, expires: " .. expiry, SOURCE)
+    else
+      smelt.notify.info("minted a new key", SOURCE)
+    end
+  end)
+end, { desc = "muse-api: mint a 24h subscription key" })
+
+-- Warn early, once per load, when the path cannot work yet.
+smelt.spawn(function()
+  if not file_exists(IDENTITY_FILE) then
+    smelt.notify.error(
+      "muse-api: no identity. Run in a terminal first: muse-http-bridge login",
+      SOURCE)
+  elseif not proxy_ok() then
+    smelt.notify.error(
+      "muse-api: proxy is not responding (127.0.0.1:48174). "
+        .. "Start it: systemctl --user start fx-muse-proxy",
+      SOURCE)
+  end
+end)
+```
+
+Then load it from `~/.config/smelt/init.lua`:
+
+```lua
+require("muse-api")
+smelt.settings.defaults = { model = "muse-api/muse-ember-1.1" }
+```
+
+The file registers the `muse-api` provider and adds `/muse-doctor`
+and `/muse-mint`. If the proxy or the login is missing, it says so at
+startup with the exact fix. Restart smelt (or `/reload`) after saving.
+
+## Fx
+
+In `~/.fx/settings.json`, point a Responses provider at the proxy:
+
+```json
+"muse-api": {
+  "protocol": "openai-responses",
+  "base_url": "http://127.0.0.1:48174/v1",
+  "auth": { "type": "none" },
+  "fetch_models": false,
+  "model_metadata": {
+    "muse-ember-1.1": {
+      "context_window": 1007997,
+      "max_output_tokens": 128000,
+      "supports_tool_use": true,
+      "supports_vision": true,
+      "reasoning_efforts": {
+        "low":    { "reasoning": { "effort": "low" } },
+        "medium": { "reasoning": { "effort": "medium" } },
+        "high":   { "reasoning": { "effort": "high" } },
+        "xhigh":  { "reasoning": { "effort": "xhigh" } },
+        "max":    { "reasoning": { "effort": "max" } }
+      }
+    }
+  }
+}
+```
+
+Then `fx provider muse-api` (or `fx ask --provider muse-api`).
+
+## Verified
+
+Both clients pass the same live chain — create a file, edit it, read it
+back, byte-exact result — against this proxy:
+
+```sh
+cargo test            # offline unit tests (alias table, collisions)
+sh tests/run_e2e.sh   # live: proxy + smelt + fx, spends quota
+```
+
+Measured on the author's machine: the proxy idles at about 8 MB RSS
+(a `muse serve` setup needs several hundred MB) and a full tool chain
+finishes in about 9–11 s in both clients. Test notes: smelt runs pin
+`--mode yolo` (its read-mode sandbox blocks writes) and fx runs use
+`--full-access`; prompts pass absolute file paths.
+
+Extra tool names can be aliased without a rebuild:
+`EXTRA_ALIASES=name=alias,name2=alias2 muse-http-bridge proxy`.
+
+## Resource use
+
+Measured on the author's machine (2026-12-14), sampling `/proc` while
+real requests ran:
+
+| Process | RAM (peak RSS) | CPU |
+|---|---|---|
+| `muse exec` (official Muse, one prompt) | ~263 MB | — |
+| this proxy, idle | 8.5 MB | ~0 |
+| this proxy, under a smelt + fx tool chain | 8.6 MB | 0.03 s total |
+
+The clients themselves are unchanged by this bridge (smelt peaks at
+about 42 MB, fx at about 9 MB). The gap is the point: using Muse
+through the official client costs a few hundred MB per process, while
+the subscription through this proxy costs under 9 MB on top of the
+client you already run.
+
+## Risks
+
+Using a subscription key outside the Muse client sits in a grey
+area of Meta's Model API terms (§3.2); an account can be suspended.
+The pay-as-you-go Model API key used directly with these clients is
+the official, no-risk alternative. Never commit `identity.json` or
+`model-api-key`; both are listed in `.gitignore`.
