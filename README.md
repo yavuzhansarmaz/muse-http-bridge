@@ -143,12 +143,36 @@ end, { desc = "muse-api: identity, key and proxy status (prints no secrets)" })
 
 local USAGE_DB = HOME .. "/.local/state/smelt/smelt.db"
 
+local function fmt_num(s)
+  local n = tostring(s):reverse():gsub("(%d%d%d)", "%1,"):reverse()
+  return (n:gsub("^,", ""))
+end
+
 -- /usage stays empty on this provider (subscription keys report no
--- dollar cost), so show token totals from smelt's own usage table
--- plus the subscription windows from `muse usage`.
+-- dollar cost), so show the subscription windows first and today's
+-- token totals from smelt's own usage table. Each line is its own
+-- notice: the toast only shows one line, /messages keeps them all.
 smelt.cmd.register("muse-usage", function()
   smelt.spawn(function()
-    local lines = {}
+    local mu = smelt.process.run("muse", { "usage" }, { timeout_ms = 30000 })
+    local windows = 0
+    if mu and mu.exit_code == 0 and mu.stdout then
+      for line in mu.stdout:gmatch("[^\n]+") do
+        if line:find("^Window:") then
+          windows = windows + 1
+          smelt.notify.info("subscription window: "
+            .. line:gsub("^Window:%s*", ""), SOURCE)
+        elseif line:find("^Weekly:") then
+          windows = windows + 1
+          smelt.notify.info("subscription weekly: "
+            .. line:gsub("^Weekly:%s*", ""), SOURCE)
+        end
+      end
+    end
+    if windows == 0 then
+      smelt.notify.warn(
+        "subscription windows unavailable (muse usage failed)", SOURCE)
+    end
     local db = smelt.process.run("sqlite3", {
       USAGE_DB,
       "select coalesce(sum(calls),0), coalesce(sum(prompt_tokens),0), "
@@ -162,26 +186,17 @@ smelt.cmd.register("muse-usage", function()
       local calls, p, c, cache, r =
         db.stdout:match("(%d+)|(%d+)|(%d+)|(%d+)|(%d+)")
       if calls then
-        lines[#lines + 1] = string.format(
-          "today (muse models): %s calls, input %s, output %s, "
-            .. "cache %s, reasoning %s token",
-          calls, p, c, cache, r)
+        smelt.notify.info(string.format(
+          "today: %s calls, input %s, output %s, cache %s, "
+            .. "reasoning %s tokens",
+          fmt_num(calls), fmt_num(p), fmt_num(c), fmt_num(cache),
+          fmt_num(r)), SOURCE)
+        return
       end
     end
-    if #lines == 0 then
-      lines[#lines + 1] = "no usage rows for today yet"
-    end
-    local mu = smelt.process.run("muse", { "usage" }, { timeout_ms = 30000 })
-    if mu and mu.exit_code == 0 and mu.stdout then
-      for line in mu.stdout:gmatch("[^\n]+") do
-        if line:find("^Window:") or line:find("^Weekly:") then
-          lines[#lines + 1] = "subscription " .. line
-        end
-      end
-    end
-    smelt.notify.info(table.concat(lines, "\n"), SOURCE)
+    smelt.notify.warn("no usage rows for today yet", SOURCE)
   end)
-end, { desc = "muse-api: show today's token usage and subscription windows" })
+end, { desc = "muse-api: subscription windows and today's token usage" })
 
 smelt.cmd.register("muse-mint", function()
   smelt.spawn(function()
