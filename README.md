@@ -141,6 +141,48 @@ smelt.cmd.register("muse-doctor", function()
   end)
 end, { desc = "muse-api: identity, key and proxy status (prints no secrets)" })
 
+local USAGE_DB = HOME .. "/.local/state/smelt/smelt.db"
+
+-- /usage stays empty on this provider (subscription keys report no
+-- dollar cost), so show token totals from smelt's own usage table
+-- plus the subscription windows from `muse usage`.
+smelt.cmd.register("muse-usage", function()
+  smelt.spawn(function()
+    local lines = {}
+    local db = smelt.process.run("sqlite3", {
+      USAGE_DB,
+      "select coalesce(sum(calls),0), coalesce(sum(prompt_tokens),0), "
+        .. "coalesce(sum(completion_tokens),0), "
+        .. "coalesce(sum(cache_read_tokens),0), "
+        .. "coalesce(sum(reasoning_tokens),0) from usage "
+        .. "where timestamp_ms >= (strftime('%s','now','localtime','start of day') * 1000) "
+        .. "and model like 'muse-%'",
+    }, { timeout_ms = 10000 })
+    if db and db.exit_code == 0 and db.stdout then
+      local calls, p, c, cache, r =
+        db.stdout:match("(%d+)|(%d+)|(%d+)|(%d+)|(%d+)")
+      if calls then
+        lines[#lines + 1] = string.format(
+          "today (muse models): %s calls, input %s, output %s, "
+            .. "cache %s, reasoning %s token",
+          calls, p, c, cache, r)
+      end
+    end
+    if #lines == 0 then
+      lines[#lines + 1] = "no usage rows for today yet"
+    end
+    local mu = smelt.process.run("muse", { "usage" }, { timeout_ms = 30000 })
+    if mu and mu.exit_code == 0 and mu.stdout then
+      for line in mu.stdout:gmatch("[^\n]+") do
+        if line:find("^Window:") or line:find("^Weekly:") then
+          lines[#lines + 1] = "subscription " .. line
+        end
+      end
+    end
+    smelt.notify.info(table.concat(lines, "\n"), SOURCE)
+  end)
+end, { desc = "muse-api: show today's token usage and subscription windows" })
+
 smelt.cmd.register("muse-mint", function()
   smelt.spawn(function()
     local result, err = smelt.process.run(MINT_CMD, { "mint" }, { timeout_ms = 60000 })
