@@ -1,6 +1,6 @@
 # muse-http-bridge
 
-Use your Muse subscription inside **smelt** and **fx** over native
+Use your Muse subscription inside **[smelt](https://github.com/leonardcser/smelt)** and **[fx](https://github.com/vercel-labs/fx)** over native
 HTTP. No `muse serve` process, no second agent loop: each client keeps
 its own tool loop and talks to the Meta Responses API through one small
 Rust binary.
@@ -36,7 +36,7 @@ ExecStart=%h/.local/bin/muse-http-bridge proxy
 Restart=on-failure
 ```
 
-## Smelt
+## [Smelt](https://github.com/leonardcser/smelt)
 
 Create `~/.config/smelt/lua/muse-api.lua` with this content:
 
@@ -175,7 +175,7 @@ The file registers the `muse-api` provider and adds `/muse-doctor`
 and `/muse-mint`. If the proxy or the login is missing, it says so at
 startup with the exact fix. Restart smelt (or `/reload`) after saving.
 
-## Fx
+## [Fx](https://github.com/vercel-labs/fx)
 
 In `~/.fx/settings.json`, point a Responses provider at the proxy:
 
