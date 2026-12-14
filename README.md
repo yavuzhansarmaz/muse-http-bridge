@@ -226,19 +226,33 @@ Extra tool names can be aliased without a rebuild:
 
 ## Resource use
 
-Measured on the author's machine (2026-12-14), sampling `/proc` while
-real requests ran:
+Measured on the author's machine (2026-12-14) by sampling `/proc`
+while real requests ran. One run per row; wall time varies with the
+model, RAM and CPU are stable. The tool chain is the same job for
+every row (create a file, edit it, read it back; byte-exact result
+in all three).
 
-| Process | RAM (peak RSS) | CPU |
-|---|---|---|
-| `muse exec` (official Muse, one prompt) | ~263 MB | — |
-| this proxy, idle | 8.5 MB | ~0 |
-| this proxy, under a smelt + fx tool chain | 8.6 MB | 0.03 s total |
+Simple prompt ("say OK"):
 
-The clients themselves are unchanged by this bridge (smelt peaks at
-about 42 MB, fx at about 9 MB). The gap is the point: using Muse
-through the official client costs a few hundred MB per process, while
-the subscription through this proxy costs under 9 MB on top of the
+| Client | Wall | Client CPU | Client RAM |
+|---|---|---|---|
+| smelt via this proxy | 3.5 s | 0.29 s | 41 MB |
+| fx via this proxy | 2.0 s | 0.02 s | 7 MB |
+| `muse exec` (official) | 6.6 s | 0.74 s | 272 MB |
+
+Tool chain:
+
+| Setup | Wall | Total CPU | Total RAM |
+|---|---|---|---|
+| smelt (41–45 MB) + proxy (8 MB) | 7.7 s | 0.36 s | ~53 MB |
+| fx (9 MB) + proxy (8 MB) | 8.6 s | 0.08 s | ~17 MB |
+| `muse exec` alone | 16.9 s | 1.47 s | ~268 MB |
+
+The proxy itself: 8.1 MB RAM idle and under load, 0.000 s CPU over a
+5 s idle window, 0.015–0.017 s CPU per full tool chain, and a 3 MB
+binary on disk. In other words, driving Muse through the official
+client costs roughly 270 MB and twenty times the CPU of the fx path
+for the same job; the bridge adds about 8 MB on top of whichever
 client you already run.
 
 ## Risks
